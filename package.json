@@ -1,0 +1,17 @@
+{
+  "name": "chrome-debug-connect",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Connects Playwright to a local Chrome started with remote debugging and lists its open tabs",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "playwright": "^1.49.0"
+  }
+}
