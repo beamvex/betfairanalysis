@@ -1,1 +1,3 @@
 node_modules/
+# Odds records written by the monitor (RACE_DATA_DIR, default ./data)
+data/
