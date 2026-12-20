@@ -1,8 +1,12 @@
 // Connects Playwright to a Chrome that is already running with remote
-// debugging enabled, lists its open tabs, then disconnects without closing
-// the browser or its tabs.
+// debugging enabled, lists its open tabs, then reads the GB and IE horse racing
+// win markets on Betfair through that session and prints the back and lay
+// prices for every runner. It disconnects without closing the browser or the
+// tabs that were already open.
 
 import { chromium } from 'playwright';
+import { scanWinMarkets } from './src/betfair.js';
+import { formatMarket, formatSummary, NOTHING_TO_MONITOR } from './src/markets.js';
 
 const endpoint = process.env.CHROME_CDP_URL || 'http://localhost:9222';
 
@@ -35,6 +39,26 @@ async function run() {
   tabs.forEach((page, index) => {
     console.log(`${index + 1}. ${page.url()}`);
   });
+
+  const [context] = browser.contexts();
+  if (!context) {
+    console.error('Chrome has no browser context to read Betfair in.');
+    return 1;
+  }
+
+  const markets = await scanWinMarkets(context, {
+    onWarning: (message) => console.warn(`Warning: ${message}`),
+  });
+
+  if (markets.length === 0) {
+    console.log(NOTHING_TO_MONITOR);
+    return 0;
+  }
+
+  for (const market of markets) {
+    console.log(`\n${formatMarket(market)}`);
+  }
+  console.log(`\n${formatSummary(markets)}`);
 
   // browser.close() is deliberately not called. On a connection made with
   // connectOverCDP it may close the user's browser, so the process exits
