@@ -27,11 +27,10 @@ export function marketUrl(marketId) {
 
 // How a market page shows that the market has gone in-play. The market's own
 // header holds its status: marketview-header > div.market-status > span.market-
-// status-label. On a live pre-race page (checked 2026-12-21) that label read
-// "Going In-Play". No market was in-play when this was checked, so the label that
-// an in-play market shows is UNVERIFIED and is assumed to be "In-Play". Confirm it
-// on a live in-play market before relying on the stop (see the README, "Betfair
-// page structure"). "Going In-Play" is not in-play and does not stop a watch.
+// status-label. Before the off that label reads "Going In-Play", which is not
+// in-play and does not stop a watch. Once the market is in-play it reads
+// "In-Play" (class market-inplay). Both were seen on live markets on 2026-12-21
+// (UTC); see the README, "Betfair page structure".
 export const MARKET_STATUS_SELECTOR = 'marketview-header .market-status-label';
 export const IN_PLAY_LABEL = 'In-Play';
 

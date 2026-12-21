@@ -12,43 +12,43 @@ async function resolved(promise) {
   return done;
 }
 
-test('does not finish until the run is sealed, even when every watch is in-play', async () => {
+test('does not finish until the run is sealed, even when every watch has stopped', async () => {
   const tracker = createRunTracker();
   tracker.watchStarted();
-  tracker.watchInPlay();
-  assert.equal(await resolved(tracker.allInPlay), false);
+  tracker.watchStopped();
+  assert.equal(await resolved(tracker.allStopped), false);
 
   tracker.seal();
-  assert.equal(await resolved(tracker.allInPlay), true);
+  assert.equal(await resolved(tracker.allStopped), true);
 });
 
-test('finishes only once every started watch has gone in-play', async () => {
+test('finishes only once every started watch has stopped', async () => {
   const tracker = createRunTracker();
   tracker.watchStarted();
   tracker.watchStarted();
   tracker.seal();
 
-  tracker.watchInPlay();
-  assert.equal(await resolved(tracker.allInPlay), false, 'one watch is still monitored');
+  tracker.watchStopped();
+  assert.equal(await resolved(tracker.allStopped), false, 'one watch is still monitored');
 
-  tracker.watchInPlay();
-  assert.equal(await resolved(tracker.allInPlay), true);
+  tracker.watchStopped();
+  assert.equal(await resolved(tracker.allStopped), true);
 });
 
-test('counts a watch that goes in-play before it is reported as started', async () => {
-  // A market can be in-play while its page is still loading, so the in-play
-  // report can come first.
+test('counts a watch that stops before it is reported as started', async () => {
+  // A market can be in-play, or its tab can crash, while its page is still
+  // loading, so the stop can be reported first.
   const tracker = createRunTracker();
-  tracker.watchInPlay();
+  tracker.watchStopped();
   tracker.watchStarted();
-  assert.equal(await resolved(tracker.allInPlay), false);
+  assert.equal(await resolved(tracker.allStopped), false);
 
   tracker.seal();
-  assert.equal(await resolved(tracker.allInPlay), true);
+  assert.equal(await resolved(tracker.allStopped), true);
 });
 
 test('does not finish when no watch was started', async () => {
   const tracker = createRunTracker();
   tracker.seal();
-  assert.equal(await resolved(tracker.allInPlay), false);
+  assert.equal(await resolved(tracker.allStopped), false);
 });

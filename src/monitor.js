@@ -10,7 +10,8 @@
 // - The market goes in-play. The watch stops, its tab is closed, and nothing
 //   more is recorded for it. onInPlay is called once. A market that is already
 //   in-play when the watch starts is handled the same way.
-// - The tab crashes. Odds cannot be read from a crashed tab, so the watch ends.
+// - The tab crashes. Odds cannot be read from a crashed tab, so the watch ends,
+//   the crash is reported, and onCrash is called once.
 //
 // Otherwise the watch carries on while odds cannot be read, and reports each
 // problem once through onWarning:
@@ -44,31 +45,33 @@ export const WATCH_STATUS = Object.freeze({
   CLOSED: 'closed',
 });
 
-// Counts the watches of one run. `allInPlay` resolves once the run has started
-// every market (seal() has been called) and each watch it started has gone
-// in-play, so there is nothing left to monitor. A market that failed to start is
-// not counted; index.js reports it.
+// Counts the watches of one run. `allStopped` resolves once the run has started
+// every market (seal() has been called) and each watch it started has stopped,
+// either because its market went in-play or because its tab crashed, so there is
+// nothing left to monitor. A market that failed to start is not counted; index.js
+// reports it.
 export function createRunTracker() {
   let started = 0;
-  let inPlay = 0;
+  let stopped = 0;
   let sealed = false;
-  let resolveAllInPlay;
-  const allInPlay = new Promise((resolve) => {
-    resolveAllInPlay = resolve;
+  let resolveAllStopped;
+  const allStopped = new Promise((resolve) => {
+    resolveAllStopped = resolve;
   });
   const check = () => {
-    if (sealed && started > 0 && inPlay === started) resolveAllInPlay();
+    if (sealed && started > 0 && stopped === started) resolveAllStopped();
   };
   return {
-    allInPlay,
+    allStopped,
     // A watch that was started. Called once watchMarket has resolved.
     watchStarted() {
       started += 1;
     },
-    // A watch that has gone in-play. May come before watchStarted for the same
-    // watch, when the market is in-play while its page loads; seal() settles that.
-    watchInPlay() {
-      inPlay += 1;
+    // A watch that has stopped. May come before watchStarted for the same watch,
+    // when the market is in-play, or its tab crashes, while its page loads; seal()
+    // settles that.
+    watchStopped() {
+      stopped += 1;
       check();
     },
     // Called once every market has been started or has failed to start.
@@ -95,6 +98,7 @@ export async function watchMarket(
     onWarning = () => {},
     onInfo = () => {},
     onInPlay = () => {},
+    onCrash = () => {},
   } = {}
 ) {
   const label = `${market.marketId} (${market.meeting}, ${market.race})`;
@@ -210,6 +214,7 @@ export async function watchMarket(
     onWarning(
       `The tab for ${label} crashed. Odds can no longer be read for it, so it is no longer monitored. Other markets are not affected.`
     );
+    onCrash(market);
   });
 
   // A redirect away from the market, for example to a log-in page, means its odds
@@ -240,9 +245,10 @@ export async function watchMarket(
       timeout: NAV_TIMEOUT_MS,
     });
   } catch (err) {
-    // A market that goes in-play during the load is closed by stopForInPlay, and
-    // that makes this navigation fail. That is not an error for this watch.
-    if (status !== WATCH_STATUS.IN_PLAY) {
+    // A market that goes in-play, or whose tab crashes, during the load stops the
+    // watch, and that makes this navigation fail. That is not an error for this
+    // watch: it is returned in its stopped state, as it would be later on.
+    if (status === WATCH_STATUS.MONITORING) {
       await closeTab();
       throw err;
     }

@@ -187,14 +187,15 @@ test('after a restart, keeps the file and appends only what changed since its la
   }
 });
 
-// The market header's status once the market has gone in-play, and the status
-// before the off (which is not in-play). The header markup is from a live
-// pre-race page; the in-play label is assumed, see MARKET_STATUS_SELECTOR in
-// src/betfair.js.
-const IN_PLAY_MARKER =
-  '<marketview-header><div class="market-status"><span class="market-status-label">In-Play</span></div></marketview-header>';
-const GOING_IN_PLAY_MARKER =
-  '<marketview-header><div class="market-status market-going-inplay"><span class="market-status-label">Going In-Play</span></div></marketview-header>';
+// The complete market header of a live market, saved from the page: one after the
+// market went in-play (label "In-Play"), and one before the off (label "Going
+// In-Play", which is not in-play). Both were captured on 2026-12-21 (UTC), see
+// the fixture files and the README.
+const IN_PLAY_MARKER = await readFile(new URL('./fixtures/market-header-in-play.html', import.meta.url), 'utf8');
+const GOING_IN_PLAY_MARKER = await readFile(
+  new URL('./fixtures/market-header-going-in-play.html', import.meta.url),
+  'utf8'
+);
 const SECOND_MARKET = {
   marketId: '1.267010001',
   country: 'GB',
@@ -254,6 +255,7 @@ function watchOptions(events, market, dataDir) {
     onWarning: (message) => events.add({ kind: 'warning', market: market.marketId, message }),
     onInfo: (message) => events.add({ kind: 'info', market: market.marketId, message }),
     onInPlay: () => events.add({ kind: 'in-play', market: market.marketId }),
+    onCrash: () => events.add({ kind: 'crash', market: market.marketId }),
   };
 }
 
@@ -436,6 +438,55 @@ test('a market that goes in-play leaves the other markets monitored', async () =
     assert.deepEqual(
       events.items.filter((item) => item.kind === 'warning'),
       []
+    );
+  } finally {
+    await ascot?.close();
+    await fakenham?.close();
+    await context.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a tab that crashes stops its market, is reported, and the other markets carry on', async () => {
+  const dataDir = await tempDir();
+  const ascotFile = join(dataDir, '2026', '12', '19', 'ascot', '1420.json');
+  const fakenhamFile = join(dataDir, '2026', '12', '20', 'fakenham', '1300.json');
+  const context = await openContext();
+  const events = eventsCollector();
+  let ascot;
+  let fakenham;
+  try {
+    ascot = await watchMarket(context, MARKET, watchOptions(events, MARKET, dataDir));
+    fakenham = await watchMarket(context, SECOND_MARKET, watchOptions(events, SECOND_MARKET, dataDir));
+    await ascot.ready;
+    await fakenham.ready;
+    await events.until(() => recordsOf(events.items, MARKET.marketId).length === 3);
+    await events.until(() => recordsOf(events.items, SECOND_MARKET.marketId).length === 3);
+
+    // The renderer of the Ascot tab dies. The command does not return while the
+    // tab is open, so it is not awaited; the crash event is awaited instead.
+    const cdp = await context.newCDPSession(ascot.page);
+    cdp.send('Page.crash').catch(() => {});
+    await events.until((items) => hasEvent(items, 'crash', MARKET.marketId));
+
+    assert.equal(ascot.status, WATCH_STATUS.CRASHED);
+    assert.equal(events.items.filter((item) => item.kind === 'crash').length, 1);
+    const warnings = events.items.filter((item) => item.kind === 'warning' && item.market === MARKET.marketId);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /crashed/);
+    assert.match(warnings[0].message, /no longer monitored/);
+
+    // Fakenham is still monitored, and its changes are still recorded.
+    assert.equal(fakenham.status, WATCH_STATUS.MONITORING);
+    await setPrice(fakenham.page, 0, 4, '3.4 £500');
+    await events.until(() =>
+      recordsOf(events.items, SECOND_MARKET.marketId).some((item) => item.record.back?.odds === 3.4)
+    );
+    assert.equal(linesOf(await readFile(fakenhamFile, 'utf8')).length, 4);
+    assert.equal(linesOf(await readFile(ascotFile, 'utf8')).length, 3);
+    assert.equal(
+      events.items.filter((item) => item.kind === 'warning' && item.market === SECOND_MARKET.marketId).length,
+      0
     );
   } finally {
     await ascot?.close();

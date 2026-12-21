@@ -62,15 +62,17 @@ CHROME_CDP_URL=http://localhost:9333 npm start
   gone in-play. No more records will be written for it.`, and writes no more
   records for it. The records already written are kept, and the update that
   showed in-play is not recorded. The other markets carry on. When every
-  monitored market has gone in-play, it prints `Every monitored race has gone
-  in-play. Nothing left to monitor.` and exits with status 0. A market that is
-  `Going In-Play` (the state before the off) is still monitored.
+  monitored market has stopped (gone in-play, or its tab has crashed), it prints
+  `Nothing left to monitor: every monitored race has gone in-play or its tab has
+  crashed.` and exits with status 0. A market that is `Going In-Play` (the state
+  before the off) is still monitored.
 - Failures: when odds cannot be read, the program says so and keeps running.
   Each problem is reported once:
   - no runners are shown for 20 s: the page may still be loading, its layout may
     have changed, or the market may not be available as a guest;
   - the tab moves to another page, for example a log-in page;
-  - the tab crashes. That market is no longer monitored, and the others carry on.
+  - the tab crashes. That market is no longer monitored, its crash is reported
+    once, and the others carry on.
 
   When runners appear again, it prints `Odds can be read again for <market>.
   Recording resumes.` It does not retry a market whose page could not be opened
@@ -162,8 +164,18 @@ program stops finding markets, check those selectors against the live page
 first.
 
 The in-play check reads the market's status label in its header
-(`MARKET_STATUS_SELECTOR` and `IN_PLAY_LABEL` in `src/betfair.js`). On a live
-pre-race page, checked on 2026-12-21, that label read `Going In-Play`, which does
-not stop a race. No market was in-play when that was checked, so the exact label
-an in-play market shows has not been seen yet, and `In-Play` is assumed. Check it
-on a live in-play race before relying on the stop.
+(`MARKET_STATUS_SELECTOR` and `IN_PLAY_LABEL` in `src/betfair.js`). Before the off
+the label reads `Going In-Play`, which does not stop a race. Once the market is
+in-play it reads `In-Play` (class `market-inplay`). Both were seen on live
+Wolverhampton markets on 2026-12-21 (UTC), and the complete headers are kept in
+`test/fixtures/market-header-in-play.html` and
+`test/fixtures/market-header-going-in-play.html`.
+
+After the off the label is not steady. On 2026-12-21, the 16:30 Wolverhampton
+market showed `In-Play` and `Going In-Play` in turn for about a minute, and two
+tabs on the same market changed at different times. The watch stops at the first
+`In-Play` that its own tab shows. In that run, the watch's own tab showed
+`In-Play` at 16:31:46 UTC and wrote no records after that, but another tab had
+shown `In-Play` at 16:31:03, and the watch wrote records up to 16:31:31. So
+records can be written for a short time after a market has gone in-play
+elsewhere.
