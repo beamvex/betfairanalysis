@@ -25,6 +25,15 @@ export function marketUrl(marketId) {
   return `https://www.betfair.com/exchange/plus/horse-racing/market/${marketId}`;
 }
 
+// How a market page shows that the market has gone in-play. The market's own
+// header holds its status: marketview-header > div.market-status > span.market-
+// status-label. Before the off that label reads "Going In-Play", which is not
+// in-play and does not stop a watch. Once the market is in-play it reads
+// "In-Play" (class market-inplay). Both were seen on live markets on 2026-12-21
+// (UTC); see the README, "Betfair page structure".
+export const MARKET_STATUS_SELECTOR = 'marketview-header .market-status-label';
+export const IN_PLAY_LABEL = 'In-Play';
+
 // Betfair's labels for the countries in scope.
 const COUNTRY_MENU_LABELS = ['GB', 'IRE'];
 
