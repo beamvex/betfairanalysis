@@ -3,17 +3,23 @@
 // win markets on Betfair through that session and prints the back and lay
 // prices for every runner. It then watches those markets and appends every
 // change to a runner's best back or lay price or amount to the race's file
-// under RACE_DATA_DIR (default ./data). It runs until Ctrl+C. It disconnects
-// without closing the browser or the tabs that were already open.
+// under RACE_DATA_DIR (default ./data). A market that goes in-play stops being
+// watched, and the others carry on. Failures are reported on the console and in
+// monitor.log under RACE_DATA_DIR. It runs until Ctrl+C, or until every watched
+// market has gone in-play. It disconnects without closing the browser or the
+// tabs that were already open.
 
 import { chromium } from 'playwright';
 import { scanWinMarkets } from './src/betfair.js';
 import { formatChange } from './src/odds-records.js';
-import { watchMarket } from './src/monitor.js';
+import { createRunTracker, watchMarket } from './src/monitor.js';
+import { createLog } from './src/monitor-log.js';
 import { formatMarket, formatSummary, NOTHING_TO_MONITOR } from './src/markets.js';
 
 const endpoint = process.env.CHROME_CDP_URL || 'http://localhost:9222';
 const DEFAULT_DATA_DIR = 'data';
+const dataDir = process.env.RACE_DATA_DIR || DEFAULT_DATA_DIR;
+const log = createLog({ dataDir });
 
 async function connect() {
   return chromium.connectOverCDP(endpoint, { timeout: 10000 });
@@ -51,9 +57,15 @@ async function run() {
     return 1;
   }
 
-  const markets = await scanWinMarkets(context, {
-    onWarning: (message) => console.warn(`Warning: ${message}`),
-  });
+  let markets;
+  try {
+    markets = await scanWinMarkets(context, {
+      onWarning: (message) => log.warning(message),
+    });
+  } catch (err) {
+    log.error(`Could not read the Betfair horse racing pages: ${err.message}. Nothing to monitor.`);
+    return 1;
+  }
 
   if (markets.length === 0) {
     console.log(NOTHING_TO_MONITOR);
@@ -72,55 +84,76 @@ async function run() {
 }
 
 // Watches each market's page and appends every change to its race file. Runs
-// until Ctrl+C, SIGTERM, or Chrome going away.
+// until Ctrl+C, SIGTERM, Chrome going away, or every watched market having gone
+// in-play. A market that cannot be watched is reported, and the others carry on.
 async function monitor(browser, context, markets) {
-  const dataDir = process.env.RACE_DATA_DIR || DEFAULT_DATA_DIR;
   const watchers = [];
+  const tracker = createRunTracker();
+
   for (const market of markets) {
     try {
       watchers.push(
         await watchMarket(context, market, {
           dataDir,
           onRecord: (record) => console.log(formatChange(market, record)),
-          onWarning: (message) => console.warn(`Warning: ${message}`),
+          onWarning: (message) => log.warning(message),
+          onInfo: (message) => log.info(message),
+          onInPlay: () => tracker.watchInPlay(),
         })
       );
+      tracker.watchStarted();
     } catch (err) {
-      console.warn(
-        `Warning: not monitoring ${market.marketId} (${market.meeting}, ${market.race}): ${err.message}`
+      log.warning(
+        `Not monitoring ${market.marketId} (${market.meeting}, ${market.race}): ${err.message}`
       );
     }
   }
+  tracker.seal();
 
   if (watchers.length === 0) {
-    console.log('No market could be monitored.');
+    log.warning('No market could be monitored.');
     return 1;
   }
 
-  console.log(
+  log.info(
     `Monitoring ${watchers.length} win market(s). Changes are appended under ${dataDir}. Press Ctrl+C to stop.`
   );
-  const { code, message } = await untilStopped(browser);
-  console.log(message);
+
+  const everyMarketInPlay = tracker.allInPlay.then(() => ({
+    code: 0,
+    message: 'Every monitored race has gone in-play. Nothing left to monitor.',
+  }));
+  const { code, level = 'info', message } = await untilStopped(browser, everyMarketInPlay);
+  if (level === 'warning') {
+    log.warning(message);
+  } else {
+    log.info(message);
+  }
   await Promise.all(watchers.map((watcher) => watcher.close()));
   return code;
 }
 
-// Resolves when the process is asked to stop or Chrome disconnects. Nothing
-// here closes the browser.
-function untilStopped(browser) {
+// Resolves when the process is asked to stop, Chrome disconnects, or every
+// watched market has gone in-play. Nothing here closes the browser.
+function untilStopped(browser, everyMarketInPlay) {
   return new Promise((resolve) => {
     process.once('SIGINT', () => resolve({ code: 0, message: 'Stopped with Ctrl+C.' }));
     process.once('SIGTERM', () => resolve({ code: 0, message: 'Stopped by SIGTERM.' }));
     browser.once('disconnected', () =>
-      resolve({ code: 1, message: 'Chrome disconnected. Monitoring stopped.' })
+      resolve({ code: 1, level: 'warning', message: 'Chrome disconnected. Monitoring stopped.' })
     );
+    everyMarketInPlay.then(resolve);
   });
 }
 
+// Flush the log before exiting, so the last messages reach the file.
 run()
-  .then((code) => process.exit(code))
-  .catch((err) => {
-    console.error(`Unexpected error: ${err.message}`);
+  .then(async (code) => {
+    await log.flush();
+    process.exit(code);
+  })
+  .catch(async (err) => {
+    log.error(`Unexpected error: ${err.message}`);
+    await log.flush();
     process.exit(1);
   });

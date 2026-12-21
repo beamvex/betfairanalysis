@@ -57,6 +57,34 @@ CHROME_CDP_URL=http://localhost:9333 npm start
   is written, and appended to the race's file. Ctrl+C or SIGTERM stops it, and
   it closes only the tabs it opened. If Chrome disconnects, it stops and exits
   with status 1.
+- In-play: when a market goes in-play, the program stops watching that race. It
+  closes that race's tab, prints `Stopped monitoring <market>: the market has
+  gone in-play. No more records will be written for it.`, and writes no more
+  records for it. The records already written are kept, and the update that
+  showed in-play is not recorded. The other markets carry on. When every
+  monitored market has gone in-play, it prints `Every monitored race has gone
+  in-play. Nothing left to monitor.` and exits with status 0. A market that is
+  `Going In-Play` (the state before the off) is still monitored.
+- Failures: when odds cannot be read, the program says so and keeps running.
+  Each problem is reported once:
+  - no runners are shown for 20 s: the page may still be loading, its layout may
+    have changed, or the market may not be available as a guest;
+  - the tab moves to another page, for example a log-in page;
+  - the tab crashes. That market is no longer monitored, and the others carry on.
+
+  When runners appear again, it prints `Odds can be read again for <market>.
+  Recording resumes.` It does not retry a market whose page could not be opened
+  at the start: that market is reported as `Not monitoring <market>: ...`, and
+  the others are monitored. If no market can be monitored, it exits with status
+  1. If the Betfair pages cannot be read while the markets are listed, it prints
+  `Could not read the Betfair horse racing pages: ... Nothing to monitor.` and
+  exits with status 1.
+- Log file: the start and end of monitoring, each race that goes in-play, each
+  problem reading odds, and each error are also appended to `monitor.log` under
+  `RACE_DATA_DIR`. Each line has the time and a level (`INFO`, `WARNING` or
+  `ERROR`). The records themselves are in the race files, not in this log. If
+  the log cannot be written, that is printed once on the console, and the
+  program carries on.
 - Nothing to monitor: if no GB or IE horse racing win market is listed, it
   prints `No GB or IE horse race win markets are available. Nothing to monitor.`
   and exits with status 0.
@@ -109,6 +137,8 @@ data/2026/12/19/ascot/1420.json
   a restart can be later than when the price actually moved.
 - A race whose name or meeting label gives no date or start time is not
   monitored, and a warning says why.
+- Records stop when the market goes in-play (see [Behaviour](#behaviour)). A
+  market that is already in-play when the program starts gets no records.
 
 ### Tests
 
@@ -130,3 +160,10 @@ The selectors that read Betfair are in `src/betfair.js`, with notes on the marku
 they depend on. Betfair can change its page structure without warning. If the
 program stops finding markets, check those selectors against the live page
 first.
+
+The in-play check reads the market's status label in its header
+(`MARKET_STATUS_SELECTOR` and `IN_PLAY_LABEL` in `src/betfair.js`). On a live
+pre-race page, checked on 2026-12-21, that label read `Going In-Play`, which does
+not stop a race. No market was in-play when that was checked, so the exact label
+an in-play market shows has not been seen yet, and `In-Play` is assumed. Check it
+on a live in-play race before relying on the stop.
