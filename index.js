@@ -5,13 +5,14 @@
 // change to a runner's best back or lay price or amount to the race's file
 // under RACE_DATA_DIR (default ./data). A market that goes in-play stops being
 // watched, and the others carry on. A market whose tab crashes stops too, and
-// the others carry on. Failures are reported on the console and in monitor.log
+// the others carry on. A page that cannot be loaded is tried again before it is
+// reported and skipped. Failures are reported on the console and in monitor.log
 // under RACE_DATA_DIR. It runs until Ctrl+C, or until every watched market has
 // stopped, by going in-play or by its tab crashing. It disconnects without
 // closing the browser or the tabs that were already open.
 
 import { chromium } from 'playwright';
-import { scanWinMarkets } from './src/betfair.js';
+import { scanWinMarketsWithRetry } from './src/betfair.js';
 import { formatChange } from './src/odds-records.js';
 import { createRunTracker, watchMarket } from './src/monitor.js';
 import { createLog } from './src/monitor-log.js';
@@ -60,11 +61,11 @@ async function run() {
 
   let markets;
   try {
-    markets = await scanWinMarkets(context, {
+    markets = await scanWinMarketsWithRetry(context, {
       onWarning: (message) => log.warning(message),
     });
   } catch (err) {
-    log.error(`Could not read the Betfair horse racing pages: ${err.message}. Nothing to monitor.`);
+    log.error(`${err.message}. Nothing to monitor.`);
     return 1;
   }
 

@@ -13,26 +13,55 @@
 // - The tab crashes. Odds cannot be read from a crashed tab, so the watch ends,
 //   the crash is reported, and onCrash is called once.
 //
+// The market page is loaded with retries, as src/betfair.js loads its pages. If
+// it still cannot be loaded, the watch is not started and the error is thrown.
+//
 // Otherwise the watch carries on while odds cannot be read, and reports each
 // problem once through onWarning:
 // - The page shows no runners for a while. The page layout may have changed, or
 //   the market may not be available as a guest.
 // - The page moves away from the market, for example to a log-in page.
+// - A request the page makes to Betfair fails, for example because the network
+//   dropped or Betfair cannot be reached. The page may keep showing old odds.
+//   The loss is cleared, through onInfo, when a request to Betfair succeeds.
 // The observer stays in place, so records resume if runners come back, and
 // onInfo says so.
 //
 // The only timer is a one-shot wait that starts while no runners are shown. It
-// never reads the page on an interval.
+// never reads the page on an interval. The lost connection is seen from the
+// page's own request events.
 //
 // The selectors are the ones src/betfair.js reads a market page with.
 
-import { IN_PLAY_LABEL, MARKET_STATUS_SELECTOR, marketUrl } from './betfair.js';
+import {
+  gotoWithRetry,
+  IN_PLAY_LABEL,
+  LOAD_RETRY_DELAYS_MS,
+  MARKET_STATUS_SELECTOR,
+  marketUrl,
+} from './betfair.js';
 import { buildRunner } from './markets.js';
 import { formatIsoTime, raceFilePath, recordChanges } from './odds-records.js';
 import { RaceFile } from './race-file.js';
 
 const EXPOSED_NAME = '__betfairOddsChanged';
 const NAV_TIMEOUT_MS = 30000;
+
+// Requests the page makes to Betfair that count for a lost connection: its data
+// calls and its own document. Images, scripts and requests to other hosts do not.
+const BETFAIR_REQUEST_TYPES = new Set(['xhr', 'fetch', 'document']);
+// The failures that mean Betfair cannot be reached. A generic failure
+// (net::ERR_FAILED) does not count: Chrome gives it for many causes, and on the
+// live site it came up for a Betfair host while the connection was fine.
+const CONNECTION_LOST_FAILURES = new Set([
+  'net::ERR_INTERNET_DISCONNECTED',
+  'net::ERR_NAME_NOT_RESOLVED',
+  'net::ERR_NETWORK_CHANGED',
+  'net::ERR_ADDRESS_UNREACHABLE',
+  'net::ERR_CONNECTION_REFUSED',
+  'net::ERR_CONNECTION_TIMED_OUT',
+  'net::ERR_TIMED_OUT',
+]);
 
 // How long the page may show no runners before odds are reported as unreadable.
 export const UNREADABLE_AFTER_MS = 20000;
@@ -94,6 +123,7 @@ export async function watchMarket(
     dataDir,
     now = new Date(),
     unreadableAfterMs = UNREADABLE_AFTER_MS,
+    retryDelaysMs = LOAD_RETRY_DELAYS_MS,
     onRecord = () => {},
     onWarning = () => {},
     onInfo = () => {},
@@ -231,6 +261,27 @@ export async function watchMarket(
     );
   });
 
+  // A request the page makes to Betfair that fails (the network dropped, or
+  // Betfair cannot be reached) means the odds on the page may be out of date. The
+  // page's own requests are watched, so nothing here polls. The loss is reported
+  // once, and cleared when a request to Betfair succeeds again.
+  let connectionLost = false;
+  page.on('requestfailed', (request) => {
+    if (!loaded || status !== WATCH_STATUS.MONITORING || !isBetfairRequest(request)) return;
+    const reason = request.failure()?.errorText;
+    if (connectionLost || !CONNECTION_LOST_FAILURES.has(reason)) return;
+    connectionLost = true;
+    onWarning(
+      `Lost the connection to Betfair for ${label}: a request to ${new URL(request.url()).host} failed ` +
+        `(${reason}). The odds shown may be out of date. Still watching; a new loss is reported when it happens.`
+    );
+  });
+  page.on('requestfinished', (request) => {
+    if (!connectionLost || status !== WATCH_STATUS.MONITORING || !isBetfairRequest(request)) return;
+    connectionLost = false;
+    onInfo(`Betfair can be reached again for ${label}.`);
+  });
+
   try {
     // Exposed before the page loads, so the function exists by the time the
     // page makes its first report.
@@ -240,9 +291,12 @@ export async function watchMarket(
       statusSelector: MARKET_STATUS_SELECTOR,
       inPlayLabel: IN_PLAY_LABEL,
     });
-    await page.goto(marketUrl(market.marketId), {
-      waitUntil: 'domcontentloaded',
-      timeout: NAV_TIMEOUT_MS,
+    // A page that fails to load is tried again. If the market goes in-play or
+    // the tab crashes while it loads, the retry stops and the watch ends as below.
+    await gotoWithRetry(page, marketUrl(market.marketId), `the page for market ${market.marketId}`, {
+      onWarning,
+      retryDelaysMs,
+      isWanted: () => status === WATCH_STATUS.MONITORING,
     });
   } catch (err) {
     // A market that goes in-play, or whose tab crashes, during the load stops the
@@ -272,6 +326,18 @@ export async function watchMarket(
       await closeTab();
     },
   };
+}
+
+// True for a request the page makes to Betfair's own hosts, of a type that carries
+// the market's data, as opposed to images or other hosts.
+function isBetfairRequest(request) {
+  if (!BETFAIR_REQUEST_TYPES.has(request.resourceType())) return false;
+  try {
+    const { hostname } = new URL(request.url());
+    return hostname === 'betfair.com' || hostname.endsWith('.betfair.com');
+  } catch {
+    return false;
+  }
 }
 
 // Runs inside the page, before the page's own scripts, for each document in the

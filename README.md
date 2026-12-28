@@ -71,16 +71,30 @@ CHROME_CDP_URL=http://localhost:9333 npm start
   - no runners are shown for 20 s: the page may still be loading, its layout may
     have changed, or the market may not be available as a guest;
   - the tab moves to another page, for example a log-in page;
+  - a request the page makes to Betfair fails with a connection error: the
+    network dropped, the name did not resolve, or the connection was refused or
+    timed out. The odds on the page may be out of date. It is reported as
+    `Lost the connection to Betfair for <market>`, and cleared with `Betfair can
+    be reached again for <market>.` when a request to Betfair succeeds. A generic
+    browser failure (`net::ERR_FAILED`) is not counted. The page's requests are
+    watched, so nothing polls for this; it is only seen when the page makes a
+    request to Betfair during the outage;
   - the tab crashes. That market is no longer monitored, its crash is reported
     once, and the others carry on.
 
   When runners appear again, it prints `Odds can be read again for <market>.
-  Recording resumes.` It does not retry a market whose page could not be opened
-  at the start: that market is reported as `Not monitoring <market>: ...`, and
-  the others are monitored. If no market can be monitored, it exits with status
-  1. If the Betfair pages cannot be read while the markets are listed, it prints
-  `Could not read the Betfair horse racing pages: ... Nothing to monitor.` and
-  exits with status 1.
+  Recording resumes.`
+
+  A page that cannot be loaded is tried again: three tries in all, with a short
+  wait between them, and each failed try is reported. A market whose page still
+  cannot be opened is reported as `Could not read <meeting>, <race>: ...`,
+  skipped, and the others are read. A market whose page cannot be opened when
+  monitoring starts is reported as `Not monitoring <market>: ...`, and the others
+  are monitored. If the Betfair pages are read but no market can be read at all,
+  the whole scan is tried again: three scans in all, waiting 10 s and then 30 s.
+  If it still reads nothing, it prints `Could not read the Betfair horse racing
+  pages after 3 tries: ... Nothing to monitor.` and exits with status 1. If no
+  market can be monitored, it exits with status 1.
 - Log file: the start and end of monitoring, each race that goes in-play, each
   problem reading odds, and each error are also appended to `monitor.log` under
   `RACE_DATA_DIR`. Each line has the time and a level (`INFO`, `WARNING` or

@@ -571,7 +571,7 @@ test('reports a page that moves away from its market, and the other markets carr
   }
 });
 
-test('a market whose page cannot be opened fails to start, and its tab is closed', async () => {
+test('a market whose page cannot be opened is tried three times, then fails to start, and its tab is closed', async () => {
   const dataDir = await tempDir();
   const html = await fixtureHtml();
   const context = await browser.newContext();
@@ -580,8 +580,21 @@ test('a market whose page cannot be opened fails to start, and its tab is closed
       ? route.abort()
       : route.fulfill({ contentType: 'text/html; charset=utf-8', body: html })
   );
+  const warnings = [];
   try {
-    await assert.rejects(watchMarket(context, MARKET, { dataDir, now: NOW }));
+    await assert.rejects(
+      watchMarket(context, MARKET, {
+        dataDir,
+        now: NOW,
+        retryDelaysMs: [0, 0],
+        onWarning: (message) => warnings.push(message),
+      }),
+      /could not open the page for market 1\.267008378 after 3 tries/
+    );
+    // The two tries that failed are each reported before the next one.
+    assert.equal(warnings.length, 2);
+    assert.match(warnings[0], /\(try 1 of 3\)/);
+    assert.match(warnings[1], /\(try 2 of 3\)/);
     assert.equal(context.pages().length, 0);
   } finally {
     await context.close();
@@ -599,6 +612,150 @@ test('does not open a page for a market whose labels give no race file', async (
     );
     assert.equal(context.pages().length, 0);
   } finally {
+    await context.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a market page that fails to load once is tried again, and watching starts when it loads', async () => {
+  const dataDir = await tempDir();
+  const html = await fixtureHtml();
+  let failuresLeft = 1;
+  const context = await browser.newContext();
+  await context.route('https://www.betfair.com/**', (route) => {
+    if (route.request().url().includes(`market/${MARKET.marketId}`) && failuresLeft > 0) {
+      failuresLeft -= 1;
+      return route.abort();
+    }
+    return route.fulfill({ contentType: 'text/html; charset=utf-8', body: html });
+  });
+  const events = eventsCollector();
+  let watch;
+  try {
+    watch = await watchMarket(context, MARKET, {
+      ...watchOptions(events, MARKET, dataDir),
+      retryDelaysMs: [0, 0],
+    });
+    assert.equal(failuresLeft, 0);
+    assert.equal(watch.status, WATCH_STATUS.MONITORING);
+    assert.ok(
+      events.items.some((item) => item.kind === 'warning' && /\(try 1 of 3\)/.test(item.message))
+    );
+    await watch.ready;
+    await events.until(() => recordsOf(events.items, MARKET.marketId).length === 3);
+  } finally {
+    await watch?.close();
+    await context.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+// Crashes a tab's renderer. The command does not return while the tab is open, so
+// it is not awaited; the crash is seen through the page's crash event instead.
+function crashTab(context, page) {
+  context.newCDPSession(page).then((cdp) => cdp.send('Page.crash')).catch(() => {});
+}
+
+// The market page with a script in its head that is never answered. The page
+// cannot finish loading (goto cannot resolve) until that script has loaded.
+const BLOCKING_SCRIPT = 'https://www.betfair.com/blocking.js';
+function withBlockingScript(html) {
+  const edited = html.replace('<head>', `<head><script src="${BLOCKING_SCRIPT}"></script>`);
+  assert.notEqual(edited, html, 'the fixture must have a head');
+  return edited;
+}
+
+test('a tab that crashes while its market page loads ends that watch, and is not a failure to start', async () => {
+  const dataDir = await tempDir();
+  const blocked = withBlockingScript(await fixtureHtml());
+  const context = await browser.newContext();
+  const events = eventsCollector();
+  let watch;
+  try {
+    await context.route('https://www.betfair.com/**', (route) => {
+      if (route.request().url() === BLOCKING_SCRIPT) {
+        // The tab dies while the market page is still loading, held up by this script.
+        crashTab(context, route.request().frame().page());
+        return undefined;
+      }
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: blocked });
+    });
+
+    // It resolves, rather than rejects: the crash ends the watch, it does not stop
+    // the market from being started.
+    watch = await watchMarket(context, MARKET, watchOptions(events, MARKET, dataDir));
+    await events.until((items) => hasEvent(items, 'crash', MARKET.marketId));
+
+    assert.equal(watch.status, WATCH_STATUS.CRASHED);
+    assert.equal(events.items.filter((item) => item.kind === 'crash').length, 1);
+    const warnings = events.items.filter((item) => item.kind === 'warning');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0].message, /crashed/);
+    assert.equal(recordsOf(events.items, MARKET.marketId).length, 0);
+  } finally {
+    await watch?.close();
+    await context.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('a failed request from the page to Betfair is reported once, and cleared when Betfair answers again', async () => {
+  const dataDir = await tempDir();
+  const context = await openContext();
+  const feedUrl = 'https://www.betfair.com/api/feed/odds';
+  let reachable = false;
+  await context.route(feedUrl, (route) =>
+    reachable
+      ? route.fulfill({ contentType: 'application/json', body: '{}' })
+      : route.abort('internetdisconnected')
+  );
+  const events = eventsCollector();
+  const lostWarnings = () =>
+    events.items.filter((item) => item.kind === 'warning' && /Lost the connection to Betfair/.test(item.message));
+  let watch;
+  try {
+    watch = await watchMarket(context, MARKET, watchOptions(events, MARKET, dataDir));
+    await watch.ready;
+    await events.until(() => recordsOf(events.items, MARKET.marketId).length === 3);
+
+    // The page's own script asks for the odds, and the request fails.
+    const ask = (url) =>
+      watch.page.evaluate((url) => fetch(url).then(() => 'answered', () => 'failed'), url);
+
+    // A generic failure (ERR_FAILED) with the connection fine is not a lost
+    // connection. If it were reported, it would be the first warning below, and
+    // the assertion on its error code would fail.
+    const genericUrl = 'https://www.betfair.com/api/feed/generic';
+    await context.route(genericUrl, (route) => route.abort());
+    assert.equal(await ask(genericUrl), 'failed');
+
+    assert.equal(await ask(feedUrl), 'failed');
+    await events.until(() => lostWarnings().length === 1);
+    assert.match(lostWarnings()[0].message, /ERR_INTERNET_DISCONNECTED/);
+
+    // Another failure while the loss is reported is not reported again.
+    assert.equal(await ask(feedUrl), 'failed');
+
+    // Betfair answers again, and that clears the loss.
+    reachable = true;
+    assert.equal(await ask(feedUrl), 'answered');
+    await events.until((items) =>
+      items.some((item) => item.kind === 'info' && /can be reached again/.test(item.message))
+    );
+    assert.equal(lostWarnings().length, 1);
+    assert.equal(watch.status, WATCH_STATUS.MONITORING);
+
+    // A request that fails on another host is not a lost connection to Betfair.
+    await context.route('https://other.example.test/**', (route) => route.abort());
+    assert.equal(
+      await watch.page.evaluate(() =>
+        fetch('https://other.example.test/feed').then(() => 'answered', () => 'failed')
+      ),
+      'failed'
+    );
+    assert.equal(lostWarnings().length, 1);
+  } finally {
+    await watch?.close();
     await context.close();
     await rm(dataDir, { recursive: true, force: true });
   }
